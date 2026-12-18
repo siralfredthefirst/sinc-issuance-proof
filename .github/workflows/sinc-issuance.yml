@@ -1,0 +1,63 @@
+# Copy to .github/workflows/sinc-issuance.yml in a public source repository.
+# Protect the default branch and restrict who can dispatch this workflow.
+name: SINC software issuance
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_url:
+        description: Public HTTPS URL of the exact software release artifact
+        required: true
+        type: string
+      artifact_sha256:
+        description: SHA-256 hex digest of the artifact
+        required: true
+        type: string
+      wallet:
+        description: Solana wallet authorized to mint this issuance
+        required: true
+        type: string
+      issuance_id:
+        description: Unique UUID for this issuance; never reuse it
+        required: true
+        type: string
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+jobs:
+  declare:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check inputs and construct issuance declaration
+        env:
+          ARTIFACT_URL: ${{ inputs.artifact_url }}
+          EXPECTED_SHA256: ${{ inputs.artifact_sha256 }}
+          WALLET: ${{ inputs.wallet }}
+          ISSUANCE_ID: ${{ inputs.issuance_id }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_URL" =~ ^https:// ]] || exit 1
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || exit 1
+          [[ "$WALLET" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || exit 1
+          [[ "$ISSUANCE_ID" =~ ^[0-9a-fA-F-]{36}$ ]] || exit 1
+          curl --fail --location --proto '=https' --proto-redir '=https' --max-redirs 3 --max-filesize 104857600 --output artifact.bin "$ARTIFACT_URL"
+          echo "${EXPECTED_SHA256,,}  artifact.bin" | sha256sum --check -
+          jq -n --arg purpose sinc-software-nft-issuance --arg wallet "$WALLET" \
+            --arg issuance_id "$ISSUANCE_ID" --arg artifact_url "$ARTIFACT_URL" \
+            --arg artifact_sha256 "${EXPECTED_SHA256,,}" \
+            '{version:1,purpose:$purpose,wallet:$wallet,issuance_id:$issuance_id,artifact_url:$artifact_url,artifact_sha256:$artifact_sha256}' > issuance.json
+      - name: Attest declaration
+        id: attest
+        uses: actions/attest@v4
+        with:
+          subject-path: issuance.json
+          predicate-type: https://social-insecurity.com/predicates/software-issuance/v1
+          predicate-path: issuance.json
+      - name: Save declaration and signed bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: sinc-issuance-${{ inputs.issuance_id }}
+          path: |
+            issuance.json
+            ${{ steps.attest.outputs.bundle-path }}
+          if-no-files-found: error
